@@ -7,3 +7,5 @@ deploy/
 .*-login
 *.pem
 *.key
+.vercel
+.env*
