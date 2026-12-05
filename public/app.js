@@ -8,6 +8,19 @@
   var COLS = [["todo", "К выполнению"], ["in_progress", "В работе"], ["review", "На проверке"], ["waiting_sultan", "Ждёт Султана"], ["waiting_client", "Ждёт клиента"], ["backlog", "Бэклог"], ["done", "Готово"]];
   var STATUSES = ["backlog", "todo", "in_progress", "review", "waiting_sultan", "waiting_client", "done", "canceled"];
 
+  var PRIO_RU = { low: "низкий", normal: "обычный", high: "высокий", urgent: "срочно" };
+  var OWNER_RU = { sultan: "Султан", ilyas: "Ильяс", kai: "Kai", pisar: "Писарь", scout: "Скаут", closer: "Клоузер", strateg: "Стратег", kreativ: "Креатив", abdulla: "Абдулла", claude_code: "Claude Code" };
+  var STATUS_RU = { backlog: "бэклог", todo: "к выполнению", in_progress: "в работе", review: "на проверке", waiting_sultan: "ждёт Султана", waiting_client: "ждёт клиента", done: "готово", canceled: "отменено", queued: "в очереди", running: "выполняется", failed: "ошибка" };
+  var VERDICT_RU = { approved: "принято", needs_changes: "нужны правки", error: "ошибка", comment: "комментарий" };
+  function prio(p) { return p ? (PRIO_RU[p] || p) : "—"; }
+  function who(k) {
+    if (!k) return "—";
+    if (OWNER_RU[k]) return OWNER_RU[k];
+    if (S.member && S.member.member_key === k && S.member.display_name) return S.member.display_name;
+    return k;
+  }
+  function st(x) { return x ? (STATUS_RU[x] || x) : "—"; }
+
   // ---- helpers (text only, never innerHTML)
   function el(tag, opts, kids) {
     var e = document.createElement(tag);
@@ -175,7 +188,7 @@
       var copy = el("button", { text: "Копировать SQL", on: { click: function () { if (navigator.clipboard) navigator.clipboard.writeText(sql).then(function () { copy.textContent = "Скопировано"; }); } } });
       n.appendChild(el("div", { cls: "item" }, [
         el("div", {}, [badge("job · ждёт аппрува", "s-queued")]),
-        el("div", { cls: "muted small", text: pname(j.project_id) + " · от " + (j.requested_by || "—") + " · " + age(j.created_at) }),
+        el("div", { cls: "muted small", text: pname(j.project_id) + " · от " + who(j.requested_by) + " · " + age(j.created_at) }),
         p, el("div", { cls: "row" }, [tog, copy]),
         el("code", { cls: "sql", text: sql })
       ]));
@@ -184,8 +197,8 @@
 
   function card(t) {
     var b = el("div", { cls: "badges" });
-    if (t.owner_type) b.appendChild(badge((t.owner_type === "agent" ? "🤖 " : "👤 ") + (t.owner || t.owner_type), t.owner_type === "agent" ? "b-agent" : "b-human"));
-    if (t.priority && t.priority !== "normal") b.appendChild(badge(t.priority, "p-" + t.priority)); else if (t.priority) b.appendChild(badge(t.priority));
+    if (t.owner_type) b.appendChild(badge((t.owner_type === "agent" ? "🤖 " : "👤 ") + (t.owner ? who(t.owner) : t.owner_type), t.owner_type === "agent" ? "b-agent" : "b-human"));
+    if (t.priority && t.priority !== "normal") b.appendChild(badge(prio(t.priority), "p-" + t.priority)); else if (t.priority) b.appendChild(badge(prio(t.priority)));
     if (t.week_label) b.appendChild(badge(t.week_label));
     if (t.due_date) b.appendChild(badge("до " + t.due_date));
     if (S.project === "") b.appendChild(badge(pname(t.project_id)));
@@ -213,9 +226,9 @@
     if (!S.jobs.length) l.appendChild(el("div", { cls: "muted", text: "Нет данных." }));
     S.jobs.forEach(function (j) {
       l.appendChild(el("div", {}, [
-        el("div", { cls: "badges" }, [badge(j.status, "s-" + j.status), badge(j.model_hint || "model: —"), badge(j.priority || "—"), badge(pname(j.project_id))]),
+        el("div", { cls: "badges" }, [badge(st(j.status), "s-" + j.status), badge(j.model_hint || "модель: —"), badge(prio(j.priority)), badge(pname(j.project_id))]),
         el("div", { cls: "pre", text: trunc(j.prompt, 160) }),
-        el("div", { cls: "muted small", text: "от " + (j.requested_by || "—") + " · создано " + fmt(j.created_at) + " · старт " + fmt(j.started_at) + " · финиш " + fmt(j.finished_at) }),
+        el("div", { cls: "muted small", text: "от " + who(j.requested_by) + " · создано " + fmt(j.created_at) + " · старт " + fmt(j.started_at) + " · финиш " + fmt(j.finished_at) }),
         j.result ? el("div", { cls: "pre small", text: "Результат: " + trunc(j.result, 300) }) : null,
         j.usage_note ? el("div", { cls: "muted small", text: "Usage: " + j.usage_note }) : null
       ]));
@@ -233,14 +246,14 @@
   }
   function fbItem(f) {
     return el("div", {}, [
-      el("div", { cls: "badges" }, [badge(f.verdict, VCLS[f.verdict] || ""), badge(f.author || "—"), badge(fmt(f.created_at))]),
+      el("div", { cls: "badges" }, [badge(VERDICT_RU[f.verdict] || f.verdict, VCLS[f.verdict] || ""), badge(who(f.author)), badge(fmt(f.created_at))]),
       el("div", { cls: "pre", text: f.text })
     ]);
   }
   function decItem(d) {
     return el("div", {}, [
       el("div", { cls: "t", text: d.decision }),
-      el("div", { cls: "muted small", text: (d.decided_by || "—") + " · " + fmt(d.decided_at) + (d.project_id ? " · " + pname(d.project_id) : "") }),
+      el("div", { cls: "muted small", text: who(d.decided_by) + " · " + fmt(d.decided_at) + (d.project_id ? " · " + pname(d.project_id) : "") }),
       d.why ? el("div", { cls: "pre small", text: "Почему: " + d.why }) : null,
       d.expected_impact ? el("div", { cls: "pre small", text: "Ожидание: " + d.expected_impact }) : null,
       d.actual_result ? el("div", { cls: "pre small", text: "Факт: " + d.actual_result }) : null
@@ -275,7 +288,7 @@
     if (S.openTask !== id) return;
     clear(d);
     var status = el("select");
-    STATUSES.forEach(function (s) { var o = el("option", { text: s }); o.value = s; status.appendChild(o); });
+    STATUSES.forEach(function (s) { var o = el("option", { text: st(s) }); o.value = s; status.appendChild(o); });
     status.value = t.status;
     var out = el("div", { cls: "err small", text: msg });
     async function act(fn) {
@@ -294,7 +307,7 @@
     }
     d.appendChild(el("div", { cls: "row" }, [el("button", { text: "✕ Закрыть", on: { click: closeDrawer } })]));
     d.appendChild(el("h2", { text: t.title }));
-    d.appendChild(el("div", { cls: "badges" }, [badge(pname(t.project_id)), badge(t.status), badge(t.priority || "—"), badge((t.owner_type || "?") + ": " + (t.owner || "—")), t.week_label ? badge(t.week_label) : null, t.due_date ? badge("до " + t.due_date) : null, t.source ? badge("src: " + t.source) : null]));
+    d.appendChild(el("div", { cls: "badges" }, [badge(pname(t.project_id)), badge(st(t.status)), badge(prio(t.priority)), badge((t.owner_type === "agent" ? "агент" : t.owner_type === "human" ? "человек" : "?") + ": " + who(t.owner)), t.week_label ? badge(t.week_label) : null, t.due_date ? badge("до " + t.due_date) : null, t.source ? badge("src: " + t.source) : null]));
     d.appendChild(el("div", { cls: "row" }, [el("span", { text: "Статус:" }), status, el("button", { text: "Применить", on: { click: function () { if (status.value !== t.status) act(function () { return setStatus(status.value); }); } } })]));
     if (t.body) { d.appendChild(el("h3", { text: "Описание" })); d.appendChild(el("div", { cls: "pre", text: t.body })); }
     if (t.result) { d.appendChild(el("h3", { text: "Результат" })); d.appendChild(el("div", { cls: "pre", text: t.result })); }
