@@ -9,7 +9,7 @@
   });
   var root = document.getElementById("root");
 
-  var S = { user: null, member: null, projects: [], tasks: [], jobs: [], pending: [], feedback: [], decisions: [], project: "", timer: null, openTask: null, doneOpen: false, updated: null, view: (location.hash === "#outreach" ? "outreach" : "tasks"), outreach: null, outreachErr: "", pipeline: null, pipelineErr: "", ideaTitle: "", ideaBody: "", ideaProject: "", ideaErr: "", outView: (function () { try { return localStorage.getItem("ops.outView") === "table" ? "table" : "pipeline"; } catch (e) { return "pipeline"; } })() };
+  var S = { user: null, member: null, projects: [], tasks: [], jobs: [], pending: [], feedback: [], decisions: [], project: "", timer: null, openTask: null, doneOpen: false, updated: null, view: (location.hash === "#outreach" ? "outreach" : "tasks"), outreach: null, outreachErr: "", pipeline: null, pipelineErr: "", ideaTitle: "", ideaBody: "", ideaProject: "", ideaErr: "", wOpen: new Set(), outView: (function () { try { return localStorage.getItem("ops.outView") === "table" ? "table" : "pipeline"; } catch (e) { return "pipeline"; } })() };
   var COLS = [["todo", "К выполнению"], ["in_progress", "В работе"], ["review", "На проверке"], ["waiting_sultan", "Ждёт Султана"], ["waiting_client", "Ждёт клиента"], ["backlog", "Бэклог"], ["done", "Готово"]];
   var STATUSES = ["backlog", "todo", "in_progress", "review", "waiting_sultan", "waiting_client", "done", "canceled"];
   // Ideas are not a status (that enum cannot be extended here). source is already
@@ -98,7 +98,7 @@
   async function recheck() {
     if (!S.member || expiring) return;
     if (!(await hasValidSession())) return expire();
-    if (!S.openTask && S.updated && Date.now() - S.updated > 60000 && !ideaTyping()) refresh();
+    if (!S.openTask && !cardsBusy() && !ideaTyping() && S.updated && Date.now() - S.updated > 60000) refresh();
   }
   sb.auth.onAuthStateChange(function (event, session) {
     // never await supabase calls inside this callback; defer instead
@@ -265,7 +265,7 @@
   }
   function startTimer() {
     stopTimer();
-    S.timer = setInterval(function () { if (!document.hidden && S.member && !S.openTask && !ideaTyping()) refresh(); }, 60000);
+    S.timer = setInterval(function () { if (!document.hidden && S.member && !S.openTask && !cardsBusy() && !ideaTyping()) refresh(); }, 60000);
   }
   function stopTimer() { if (S.timer) clearInterval(S.timer); S.timer = null; }
   function ideaTyping() {
@@ -285,18 +285,79 @@
     renderSultan(); renderTasks(); renderJobs(); renderFeedback(); renderDecisions();
   }
 
+  // ---- «Ждёт Султана»: compact cards with quick answers
+  function firstLine(s) {
+    var ls = String(s || "").split(/\r?\n/).map(function (x) { return x.replace(/^[\s#>*\-•]+/, "").trim(); }).filter(Boolean);
+    return ls[0] || "";
+  }
+  function cardsBusy() {
+    var a = document.activeElement;
+    if (a && a.closest && a.closest(".wcard")) return true;
+    return [].some.call(document.querySelectorAll(".wcard input"), function (i) { return i.value.trim() !== ""; });
+  }
+  async function quickAnswer(t, kind, text, msgEl, btns) {
+    var label = kind === "yes" ? "Да" : kind === "no" ? "Нет" : "";
+    if (!label && !text) { msgEl.className = "small err"; msgEl.textContent = "Напишите ответ."; return; }
+    var body = label ? (label + (text ? ". " + text : "")) : text;
+    btns.forEach(function (b) { b.disabled = true; });
+    msgEl.className = "small muted"; msgEl.textContent = "Сохраняю…";
+    try {
+      if (!(await hasValidSession())) return expire();
+      var f = await sb.from("feedback").insert({ task_id: t.id, author: author(), verdict: kind === "yes" ? "approved" : "comment", text: "Ответ: " + body });
+      if (f.error) throw f.error;
+      var u = await sb.from("tasks").update({ status: "todo" }).eq("id", t.id).eq("status", "waiting_sultan").select("id");
+      if (u.error) throw u.error;
+      if (!u.data || !u.data.length) throw new Error("Ответ сохранён, но статус не сменился (задачу уже кто-то двинул?)");
+      S.wOpen.delete(t.id);
+      await refresh();
+    } catch (e) {
+      if (await handleAuthErr(e)) return;
+      btns.forEach(function (b) { b.disabled = false; });
+      msgEl.className = "small err"; msgEl.textContent = "Ошибка: " + errMsg(e);
+    }
+  }
+  function waitCard(t) {
+    var open = S.wOpen.has(t.id);
+    var q = firstLine(t.body) || firstLine(t.result) || "Подробности внутри";
+    var inp = el("input", { type: "text" }); inp.placeholder = "Короткий ответ (необязательно для Да/Нет)"; inp.maxLength = 2000;
+    var msg = el("div", { cls: "small" });
+    var bAns = el("button", { cls: "primary", text: "Ответить" });
+    var bYes = el("button", { cls: "yes", text: "Да" });
+    var bNo = el("button", { cls: "no", text: "Нет" });
+    var btns = [bAns, bYes, bNo, inp];
+    bAns.addEventListener("click", function () { quickAnswer(t, "text", inp.value.trim(), msg, btns); });
+    bYes.addEventListener("click", function () { quickAnswer(t, "yes", inp.value.trim(), msg, btns); });
+    bNo.addEventListener("click", function () { quickAnswer(t, "no", inp.value.trim(), msg, btns); });
+    inp.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); bAns.click(); } });
+    var det = el("div", { cls: "wdet" + (open ? "" : " hidden") }, [
+      t.body ? el("div", { cls: "pre small", text: t.body }) : null,
+      t.result ? el("div", { cls: "pre small" }, [el("strong", { text: "Результат: " }), document.createTextNode(t.result)]) : null,
+      el("div", { cls: "row" }, [el("button", { text: "Открыть задачу", on: { click: function () { openDrawer(t.id); } } })])
+    ]);
+    var tog = el("button", { cls: "link", text: open ? "Свернуть ▴" : "Подробнее ▾", on: { click: function () {
+      var o = !S.wOpen.has(t.id); if (o) S.wOpen.add(t.id); else S.wOpen.delete(t.id);
+      det.classList.toggle("hidden", !o); tog.textContent = o ? "Свернуть ▴" : "Подробнее ▾";
+    } } });
+    var c = el("div", { cls: "wcard" }, [
+      el("div", { cls: "wtop" }, [badge(pname(t.project_id), "chipP"), el("span", { cls: "muted small", text: (t.owner ? who(t.owner) + " · " : "") + age(t.updated_at || t.created_at) })]),
+      el("div", { cls: "t", text: t.title }),
+      el("div", { cls: "wq", text: q }),
+      tog, det,
+      el("div", { cls: "wans" }, [inp, el("div", { cls: "row" }, [bAns, bYes, bNo])]),
+      msg
+    ]);
+    c.dataset.task = t.id;
+    return c;
+  }
   function renderSultan() {
     var n = ui.sultan; clear(n);
-    n.appendChild(el("h2", { text: "Ждёт Султана" }));
     var ts = S.tasks.filter(function (t) { return t.status === "waiting_sultan" && !isIdea(t); });
+    var cnt = ts.length + S.pending.length;
+    n.appendChild(el("h2", { cls: "wh" }, [el("span", { text: "Ждёт Султана" }), cnt ? el("span", { cls: "count", text: String(cnt) }) : null]));
     if (!ts.length && !S.pending.length) n.appendChild(el("div", { cls: "muted", text: "Ничего не ждёт." }));
-    ts.forEach(function (t) {
-      n.appendChild(el("div", { cls: "item card", on: { click: function () { openDrawer(t.id); } } }, [
-        el("div", { cls: "t", text: t.title }),
-        el("div", { cls: "muted small", text: pname(t.project_id) + " · " + age(t.updated_at || t.created_at) }),
-        el("div", { cls: "pre", text: trunc(t.result || t.body, 400) })
-      ]));
-    });
+    var live = {}; ts.forEach(function (t) { live[t.id] = 1; });
+    S.wOpen.forEach(function (id) { if (!live[id]) S.wOpen.delete(id); });
+    if (ts.length) { var g = el("div", { cls: "wgrid" }); ts.forEach(function (t) { g.appendChild(waitCard(t)); }); n.appendChild(g); }
     S.pending.forEach(function (j) {
       var full = false;
       var p = el("div", { cls: "pre", text: trunc(j.prompt, 300) });
