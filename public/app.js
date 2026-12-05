@@ -523,8 +523,8 @@
     ]);
   }
   // ---- author avatars (comments thread)
-  var AUTH_ALIAS = { sultan: "sultan", "султан": "sultan", ilyas: "ilyas", "ильяс": "ilyas", kai: "kai", "кай": "kai", pisar: "pisar", "писарь": "pisar", scout: "scout", "скаут": "scout", closer: "closer", "клоузер": "closer", strateg: "strateg", "стратег": "strateg", kreativ: "kreativ", "креатив": "kreativ", abdulla: "abdulla", "абдулла": "abdulla", claude_code: "claude_code", "claude code": "claude_code", claude: "claude_code" };
-  var BOT_KEYS = { pisar: 1, scout: 1, closer: 1, strateg: 1, kreativ: 1, abdulla: 1, claude_code: 1 };
+  var AUTH_ALIAS = { sultan: "sultan", "султан": "sultan", ilyas: "ilyas", "ильяс": "ilyas", kai: "kai", "кай": "kai", pisar: "pisar", "писарь": "pisar", scout: "scout", "скаут": "scout", closer: "closer", "клоузер": "closer", strateg: "strateg", "стратег": "strateg", kreativ: "kreativ", "креатив": "kreativ", abdulla: "abdulla", "абдулла": "abdulla", claude_code: "claude_code", "claude code": "claude_code", claude: "claude_code", "луи": "louis", louis: "louis", lui: "louis" };
+  var BOT_KEYS = { louis: 1, pisar: 1, scout: 1, closer: 1, strateg: 1, kreativ: 1, abdulla: 1, claude_code: 1 };
   function authorInfo(a) {
     var raw = String(a || "").trim();
     var norm = raw.toLowerCase().replace(/\s*\(.*\)\s*$/, "").trim();
@@ -534,13 +534,23 @@
     if (key === "sultan") return { key: key, name: name, cls: "av-sultan", ini: "С", human: true };
     if (key === "ilyas") return { key: key, name: name, cls: "av-ilyas", ini: "И", human: true };
     if (key === "kai") return { key: key, name: name, cls: "av-kai", ini: "🤖", human: false };
+    if (key === "louis") return { key: key, name: "Луи", cls: "av-louis", ini: "Л", human: false };
     if (key && BOT_KEYS[key]) return { key: key, name: name, cls: "av-bot", ini: name.charAt(0).toUpperCase(), human: false };
     return { key: null, name: name, cls: "av-unknown", ini: (name.charAt(0) || "?").toUpperCase(), human: null };
   }
   function avatar(info) { return el("span", { cls: "av " + info.cls, text: info.ini }); }
+  // a bot posting through a person's login signs the text "<Бот>: ..."; that bot is then the author
+  var PREFIX_BOTS = { "луи": "louis", louis: "louis", kai: "kai", "кай": "kai", "писарь": "pisar", "скаут": "scout", "клоузер": "closer", "стратег": "strateg", "креатив": "kreativ", "абдулла": "abdulla" };
+  function commentAuthor(author, text) {
+    var t = String(text || "");
+    var m = t.match(/^\s*([A-Za-zА-Яа-яЁё]+)\s*:\s*/);
+    var bk = m ? PREFIX_BOTS[m[1].toLowerCase()] : null;
+    if (bk) return { info: authorInfo(bk), text: t.slice(m[0].length) };
+    return { info: authorInfo(author), text: displayText(t) };
+  }
   function displayText(t) { return String(t || "").replace(/^\s*(Kai|Кай|Ответ)\s*:\s*/i, ""); }
   function chatItem(f) {
-    var a = authorInfo(f.author);
+    var ca = commentAuthor(f.author, f.text), a = ca.info;
     var head = el("div", { cls: "chead" }, [
       el("span", { cls: "aname " + a.cls, text: a.name }),
       f.verdict && f.verdict !== "comment" ? badge(VERDICT_RU[f.verdict] || f.verdict, VCLS[f.verdict] || "") : null,
@@ -548,7 +558,7 @@
     ]);
     return el("div", { cls: "citem " + (a.human === true ? "c-human" : a.human === false ? "c-bot" : "c-unknown") }, [
       avatar(a),
-      el("div", { cls: "cbody" }, [head, el("div", { cls: "pre", text: displayText(f.text) })])
+      el("div", { cls: "cbody" }, [head, el("div", { cls: "pre", text: ca.text })])
     ]);
   }
   function decItem(d) {
