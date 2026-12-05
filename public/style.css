@@ -36,4 +36,17 @@ code,.sql{font-family:ui-monospace,Menlo,monospace;font-size:12px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
 a{color:var(--accent)}
 dialog,.pw{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px;display:flex;gap:6px;flex-wrap:wrap}
+.tabs{display:inline-flex;gap:4px}
+.stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px;margin-bottom:14px}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px}
+.stat .v{font-size:20px;font-weight:700}
+h3{font-size:14px;margin:12px 0 8px}
+.tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:8px;margin-bottom:8px}
+table.out{border-collapse:collapse;width:100%;min-width:980px}
+table.out th{text-align:left;font-size:12px;color:var(--muted);font-weight:600;background:var(--panel);position:sticky;top:0}
+table.out th,table.out td{padding:7px 9px;border-bottom:1px solid var(--line);vertical-align:top}
+table.out tr:hover td{background:var(--panel)}
+td.num{white-space:nowrap;font-variant-numeric:tabular-nums}
+.warn{color:var(--warn)}.ok{color:var(--ok)}
+.sp{flex:1}
 @media(max-width:600px){.col{min-width:84vw;width:84vw}}

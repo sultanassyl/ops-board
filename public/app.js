@@ -4,7 +4,7 @@
   var sb = window.supabase.createClient(C.SUPABASE_URL, C.SUPABASE_KEY, { db: { schema: "ops" } });
   var root = document.getElementById("root");
 
-  var S = { user: null, member: null, projects: [], tasks: [], jobs: [], pending: [], feedback: [], decisions: [], project: "", timer: null, openTask: null, doneOpen: false, updated: null };
+  var S = { user: null, member: null, projects: [], tasks: [], jobs: [], pending: [], feedback: [], decisions: [], project: "", timer: null, openTask: null, doneOpen: false, updated: null, view: (location.hash === "#outreach" ? "outreach" : "tasks"), outreach: null, outreachErr: "" };
   var COLS = [["todo", "К выполнению"], ["in_progress", "В работе"], ["review", "На проверке"], ["waiting_sultan", "Ждёт Султана"], ["waiting_client", "Ждёт клиента"], ["backlog", "Бэклог"], ["done", "Готово"]];
   var STATUSES = ["backlog", "todo", "in_progress", "review", "waiting_sultan", "waiting_client", "done", "canceled"];
 
@@ -107,9 +107,13 @@
       if (r.error) { pwMsg.className = "small err"; pwMsg.textContent = errMsg(r.error); }
       else { pwMsg.textContent = "Пароль изменён"; pw.value = ""; }
     } } }, [pw, el("button", { text: "Сохранить", type: "submit" }), pwMsg]);
+    ui.tabTasks = el("button", { text: "Задачи", on: { click: function () { setView("tasks"); } } });
+    ui.tabOut = el("button", { text: "Аутрич", on: { click: function () { setView("outreach"); } } });
+    ui.tabs = el("span", { cls: "tabs" }, [ui.tabTasks, canOutreach() ? ui.tabOut : null]);
     var head = el("header", {}, [
       el("strong", { text: "Ops Board" }),
       el("span", { cls: "muted small", text: author() + " · " + (S.user.email || "") }),
+      ui.tabs,
       ui.filter,
       el("span", { cls: "sp" }),
       ui.stamp,
@@ -120,13 +124,43 @@
     ]);
     ui.sultan = el("section"); ui.tasks = el("section"); ui.jobs = el("section"); ui.fb = el("section"); ui.dec = el("section");
     ui.drawer = el("div", { cls: "hidden" }); ui.drawer.id = "drawer";
+    ui.taskView = el("div", {}, [ui.sultan, ui.tasks, ui.jobs, ui.fb, ui.dec]);
+    ui.out = el("div");
     root.appendChild(head);
-    root.appendChild(el("main", {}, [ui.err, ui.sultan, ui.tasks, ui.jobs, ui.fb, ui.dec]));
+    root.appendChild(el("main", {}, [ui.err, ui.taskView, ui.out]));
+    applyView();
     root.appendChild(ui.drawer);
   }
 
   // ---- data
+  function canOutreach() {
+    var m = S.member; if (!m) return false;
+    return !!(m.all_projects || (m.allowed_project_slugs || []).indexOf("dream100") >= 0);
+  }
+  function setView(v) {
+    if (v === "outreach" && !canOutreach()) v = "tasks";
+    S.view = v;
+    try { history.replaceState(null, "", v === "outreach" ? "#outreach" : location.pathname + location.search); } catch (e) {}
+    applyView(); refresh();
+  }
+  function applyView() {
+    if (S.view === "outreach" && !canOutreach()) S.view = "tasks";
+    var o = S.view === "outreach";
+    ui.taskView.classList.toggle("hidden", o); ui.out.classList.toggle("hidden", !o);
+    ui.filter.classList.toggle("hidden", o);
+    ui.tabTasks.className = o ? "" : "primary"; ui.tabOut.className = o ? "primary" : "";
+  }
+  async function refreshOutreach() {
+    ui.err.textContent = "";
+    var r = await sb.rpc("outreach_overview");
+    if (r.error) { S.outreach = null; S.outreachErr = (r.error.code === "42501") ? "Нет доступа к аутричу." : "Не удалось загрузить аутрич: " + errMsg(r.error); }
+    else { S.outreach = r.data; S.outreachErr = ""; }
+    S.updated = new Date();
+    ui.stamp.textContent = "Обновлено: " + S.updated.toLocaleTimeString("ru-RU");
+    renderOutreach();
+  }
   async function refresh() {
+    if (S.view === "outreach") return refreshOutreach();
     ui.err.textContent = "";
     try {
       var pj = S.project;
@@ -354,6 +388,65 @@
     if (!dec.length) dl.appendChild(el("div", { cls: "muted", text: "Пока нет." }));
     d.appendChild(dl);
     d.appendChild(el("div", { cls: "muted small", text: "Создано " + fmt(t.created_at) + " · обновлено " + fmt(t.updated_at) }));
+  }
+
+  // ---- outreach (Dream100), read via ops.outreach_overview()
+  var STAGE_RU = { email_sent: "письмо отправлено", email_draft: "черновик письма", sample_ready: "сэмпл готов", replied: "ответил", call_booked: "созвон назначен", won: "клиент", lost: "отказ" };
+  var CH_RU = { email: "Email", linkedin: "LinkedIn", instagram: "Instagram" };
+  var TOUCH_RU = { sent_day0: "Day0", sent_fu1: "FU1", sent_fu2: "FU2", awaiting_approval: "ждёт «да»", planned: "запланировано" };
+  function dshort(d) { if (!d) return "—"; var x = new Date(String(d).length === 10 ? d + "T00:00:00" : d); return isNaN(x) ? "—" : x.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" }); }
+  function link(href, text) { var u = safeUrl(href); if (!u) return el("span", { text: text || "—" }); var a = el("a", { text: text || u }); a.href = u; a.target = "_blank"; a.rel = "noopener noreferrer"; return a; }
+  function stat(label, value, sub) { return el("div", { cls: "stat" }, [el("div", { cls: "v", text: value }), el("div", { cls: "muted small", text: label }), sub ? el("div", { cls: "muted small", text: sub }) : null]); }
+  function td(kids, cls) { return el("td", { cls: cls || "" }, kids); }
+  function txt(t, cls) { return el("div", { cls: cls || "", text: t }); }
+  function renderOutreach() {
+    var n = ui.out; clear(n);
+    var crm = link("https://crm.thumbcrush.com", "Полная CRM ↗");
+    n.appendChild(el("div", { cls: "row" }, [el("h2", { text: "Аутрич Dream100" }), el("span", { cls: "sp" }), crm]));
+    if (S.outreachErr) { n.appendChild(el("div", { cls: "err", text: S.outreachErr })); return; }
+    if (!S.outreach) { n.appendChild(el("div", { cls: "muted", text: "Загрузка…" })); return; }
+    var s = S.outreach.summary || {}, B = S.outreach.brands || [];
+    n.appendChild(el("div", { cls: "stats" }, [
+      stat("брендов получили касание", s.brands_touched, "в работе всего: " + s.brands_in_work),
+      stat("касаний всего", s.touches_total, "Email " + s.touches_email + " · LinkedIn " + s.touches_linkedin + " · Instagram " + s.touches_instagram),
+      stat("Day0 / FU1 / FU2", s.day0 + " / " + s.fu1 + " / " + s.fu2),
+      stat("ответов", s.replies),
+      stat("страниц с сэмплами", s.samples_live),
+      stat("запланировано на 7 дней", s.planned_7d, "последнее касание: " + dshort(s.last_touch_at)),
+      stat("просроченных планов", s.overdue_open, "дата прошла, касание не закрыто")
+    ]));
+    var pl = s.planned_list || [];
+    n.appendChild(el("h3", { text: "Ближайшие касания (7 дней)" }));
+    var l = el("div", { cls: "list" });
+    if (!pl.length) l.appendChild(el("div", { cls: "muted", text: "Ничего не запланировано." }));
+    pl.forEach(function (x) {
+      l.appendChild(el("div", {}, [el("div", { cls: "badges" }, [badge(dshort(x.date)), badge(CH_RU[x.channel] || x.channel), badge(trunc(x.kind, 40)), badge(TOUCH_RU[x.status] || x.status, x.status === "awaiting_approval" ? "s-queued" : ""), el("strong", { text: " " + x.brand })])]));
+    });
+    n.appendChild(l);
+    n.appendChild(el("h3", { text: "Бренды" }));
+    var head = el("tr", {}, ["Бренд / сайт", "Контакт", "Касания", "Email · LI · IG", "Day0 · FU1 · FU2", "Последнее", "Следующее", "Этап / ответ", "Сэмпл"].map(function (h) { return el("th", { text: h }); }));
+    var body = el("tbody");
+    B.forEach(function (b) {
+      var contact = b.contact_name ? [txt(b.contact_name), txt(b.contact_role || "", "muted small")] : [txt(b.contact_role || "—", "muted")];
+      var nextKids = b.next_for ? [txt(dshort(b.next_for) + " · " + (CH_RU[b.next_channel] || b.next_channel || "")), txt(trunc(b.next_kind, 30) + (b.next_status ? " · " + (TOUCH_RU[b.next_status] || b.next_status) : ""), "muted small")] : [txt("—", "muted")];
+      if (b.overdue) nextKids.push(txt("просрочено: " + b.overdue, "small warn"));
+      var stageKids = [txt(STAGE_RU[b.stage] || b.stage || "—")];
+      stageKids.push(txt(b.replies ? ("ответов: " + b.replies + (b.reply_type ? " (" + b.reply_type + ")" : "")) : "ответа нет", b.replies ? "small ok" : "muted small"));
+      if (b.next_step) stageKids.push(txt("заметка: " + trunc(b.next_step, 40), "muted small"));
+      body.appendChild(el("tr", {}, [
+        td([el("strong", { text: b.name }), el("div", { cls: "small" }, [link("https://" + b.domain, b.domain)]), b.tier_label ? el("div", { cls: "badges" }, [badge(b.tier_label)]) : null]),
+        td(contact),
+        td([txt(b.total)], "num"),
+        td([txt(b.email + " · " + b.linkedin + " · " + b.instagram)], "num"),
+        td([txt(b.day0 + " · " + b.fu1 + " · " + b.fu2)], "num"),
+        td(b.last_at ? [txt(dshort(b.last_at)), txt((CH_RU[b.last_channel] || b.last_channel || "") + " · " + (TOUCH_RU[b.last_status] || b.last_status || ""), "muted small")] : [txt("—", "muted")]),
+        td(nextKids),
+        td(stageKids),
+        td([b.sample_url ? link(b.sample_url, "страница ↗") : txt("—", "muted")])
+      ]));
+    });
+    n.appendChild(el("div", { cls: "tablewrap" }, [el("table", { cls: "out" }, [el("thead", {}, [head]), body])]));
+    n.appendChild(el("div", { cls: "muted small", text: "Данные берутся напрямую из базы Dream100 (touches, planned_touches, pipeline, contacts, brands, mass_replies), без копий. Email-адреса не показываются." }));
   }
 
   boot().catch(function (e) { showLogin("Ошибка: " + errMsg(e)); });
