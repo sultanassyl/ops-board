@@ -9,9 +9,13 @@
   });
   var root = document.getElementById("root");
 
-  var S = { user: null, member: null, projects: [], tasks: [], jobs: [], pending: [], feedback: [], decisions: [], project: "", timer: null, openTask: null, doneOpen: false, updated: null, view: (location.hash === "#outreach" ? "outreach" : "tasks"), outreach: null, outreachErr: "", pipeline: null, pipelineErr: "", wOpen: new Set(), outView: (function () { try { return localStorage.getItem("ops.outView") === "table" ? "table" : "pipeline"; } catch (e) { return "pipeline"; } })() };
+  var S = { user: null, member: null, projects: [], tasks: [], jobs: [], pending: [], feedback: [], decisions: [], project: "", timer: null, openTask: null, doneOpen: false, updated: null, view: (location.hash === "#outreach" ? "outreach" : "tasks"), outreach: null, outreachErr: "", pipeline: null, pipelineErr: "", ideaTitle: "", ideaBody: "", ideaProject: "", ideaErr: "", wOpen: new Set(), outView: (function () { try { return localStorage.getItem("ops.outView") === "table" ? "table" : "pipeline"; } catch (e) { return "pipeline"; } })() };
   var COLS = [["todo", "К выполнению"], ["in_progress", "В работе"], ["review", "На проверке"], ["waiting_sultan", "Ждёт Султана"], ["waiting_client", "Ждёт клиента"], ["backlog", "Бэклог"], ["done", "Готово"]];
   var STATUSES = ["backlog", "todo", "in_progress", "review", "waiting_sultan", "waiting_client", "done", "canceled"];
+  // Ideas are not a status (that enum cannot be extended here). source is already
+  // loaded with the task and shown as plain text, so this value is the marker.
+  var IDEA_SOURCE = "idea";
+  function isIdea(t) { return !!(t && t.source === IDEA_SOURCE); }
 
   var PRIO_RU = { low: "низкий", normal: "обычный", high: "высокий", urgent: "срочно" };
   var OWNER_RU = { sultan: "Султан", ilyas: "Ильяс", kai: "Kai", pisar: "Писарь", scout: "Скаут", closer: "Клоузер", strateg: "Стратег", kreativ: "Креатив", abdulla: "Абдулла", claude_code: "Claude Code" };
@@ -94,7 +98,7 @@
   async function recheck() {
     if (!S.member || expiring) return;
     if (!(await hasValidSession())) return expire();
-    if (!S.openTask && !cardsBusy() && S.updated && Date.now() - S.updated > 60000) refresh();
+    if (!S.openTask && !cardsBusy() && !ideaTyping() && S.updated && Date.now() - S.updated > 60000) refresh();
   }
   sb.auth.onAuthStateChange(function (event, session) {
     // never await supabase calls inside this callback; defer instead
@@ -261,9 +265,13 @@
   }
   function startTimer() {
     stopTimer();
-    S.timer = setInterval(function () { if (!document.hidden && S.member && !S.openTask && !cardsBusy()) refresh(); }, 60000);
+    S.timer = setInterval(function () { if (!document.hidden && S.member && !S.openTask && !cardsBusy() && !ideaTyping()) refresh(); }, 60000);
   }
   function stopTimer() { if (S.timer) clearInterval(S.timer); S.timer = null; }
+  function ideaTyping() {
+    var a = document.activeElement;
+    return !!(a && ui.tasks && ui.tasks.contains(a) && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT"));
+  }
 
   // ---- render
   function render() {
@@ -343,7 +351,7 @@
   }
   function renderSultan() {
     var n = ui.sultan; clear(n);
-    var ts = S.tasks.filter(function (t) { return t.status === "waiting_sultan"; });
+    var ts = S.tasks.filter(function (t) { return t.status === "waiting_sultan" && !isIdea(t); });
     var cnt = ts.length + S.pending.length;
     n.appendChild(el("h2", { cls: "wh" }, [el("span", { text: "Ждёт Султана" }), cnt ? el("span", { cls: "count", text: String(cnt) }) : null]));
     if (!ts.length && !S.pending.length) n.appendChild(el("div", { cls: "muted", text: "Ничего не ждёт." }));
@@ -366,21 +374,114 @@
     });
   }
 
-  function card(t) {
+  function taskBadges(t) {
     var b = el("div", { cls: "badges" });
     if (t.owner_type) b.appendChild(badge((t.owner_type === "agent" ? "🤖 " : "👤 ") + (t.owner ? who(t.owner) : t.owner_type), t.owner_type === "agent" ? "b-agent" : "b-human"));
     if (t.priority && t.priority !== "normal") b.appendChild(badge(prio(t.priority), "p-" + t.priority)); else if (t.priority) b.appendChild(badge(prio(t.priority)));
     if (t.week_label) b.appendChild(badge(t.week_label));
     if (t.due_date) b.appendChild(badge("до " + t.due_date));
     if (S.project === "") b.appendChild(badge(pname(t.project_id)));
-    return el("div", { cls: "card", on: { click: function () { openDrawer(t.id); } } }, [el("div", { cls: "t", text: t.title }), b]);
+    return b;
+  }
+  function card(t) {
+    return el("div", { cls: "card", on: { click: function () { openDrawer(t.id); } } }, [el("div", { cls: "t", text: t.title }), taskBadges(t)]);
+  }
+  function ideaProjectId() {
+    if (S.project) return S.project;
+    if (S.ideaProject && S.projects.some(function (p) { return p.id === S.ideaProject; })) return S.ideaProject;
+    if (S.projects.length === 1) return S.projects[0].id;
+    return "";
+  }
+  async function addIdea(projectId, title, body) {
+    var row = { project_id: projectId, title: title, status: "backlog", source: IDEA_SOURCE };
+    if (body) row.body = body;
+    if (S.member && S.member.member_key) { row.owner_type = "human"; row.owner = S.member.member_key; }
+    var r = await sb.from("tasks").insert(row).select("id");
+    if (r.error) throw r.error;
+    if (!r.data || !r.data.length) throw new Error("Не добавлено (нет прав?)");
+  }
+  async function takeIdea(id) {
+    var r = await sb.from("tasks").update({ status: "todo", source: null }).eq("id", id).select("id");
+    if (r.error) throw r.error;
+    if (!r.data || !r.data.length) throw new Error("Не обновлено (нет прав?)");
+  }
+  function ideaCard(t) {
+    var btn = el("button", { type: "button", cls: "take", text: "Взять в работу", on: { click: function (ev) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = "…";
+      takeIdea(t.id).then(function () { S.ideaErr = ""; return refresh(); }).catch(async function (e) {
+        if (await handleAuthErr(e)) return;
+        S.ideaErr = "Ошибка: " + errMsg(e);
+        renderTasks();
+      });
+    } } });
+    return el("div", { cls: "card", on: { click: function () { openDrawer(t.id); } } }, [
+      el("div", { cls: "t", text: t.title }),
+      t.body ? el("div", { cls: "muted small pre", text: trunc(t.body, 160) }) : null,
+      taskBadges(t),
+      btn
+    ]);
+  }
+  function ideaForm() {
+    var title = el("input", { type: "text", on: { input: function () { S.ideaTitle = title.value; } } });
+    title.placeholder = "Новая идея";
+    title.autocomplete = "off";
+    title.value = S.ideaTitle || "";
+    var body = el("textarea", { on: { input: function () { S.ideaBody = body.value; } } });
+    body.placeholder = "Описание (необязательно)";
+    body.value = S.ideaBody || "";
+    var pick = !S.project && S.projects.length > 1;
+    var proj = null;
+    if (pick) {
+      proj = el("select", { on: { change: function () { S.ideaProject = proj.value; } } });
+      var blank = el("option", { text: "Выберите проект" });
+      blank.value = "";
+      proj.appendChild(blank);
+      S.projects.forEach(function (p) { var o = el("option", { text: p.name || p.slug || "" }); o.value = p.id; proj.appendChild(o); });
+      proj.value = ideaProjectId();
+    }
+    var err = el("div", { cls: "err small", text: S.ideaErr || "" });
+    var btn = el("button", { cls: "primary", text: "Добавить", type: "submit" });
+    return el("form", { cls: "idea-add", on: { submit: async function (ev) {
+      ev.preventDefault();
+      var name = title.value.trim();
+      var pid = ideaProjectId();
+      if (!name) { S.ideaErr = "Укажите название."; err.textContent = S.ideaErr; return; }
+      if (!pid) { S.ideaErr = "Выберите проект."; err.textContent = S.ideaErr; return; }
+      btn.disabled = true;
+      S.ideaErr = "";
+      err.textContent = "";
+      try {
+        await addIdea(pid, name, body.value.trim());
+        S.ideaTitle = "";
+        S.ideaBody = "";
+        await refresh();
+      } catch (e) {
+        if (await handleAuthErr(e)) return;
+        S.ideaErr = "Ошибка: " + errMsg(e);
+        err.textContent = S.ideaErr;
+        btn.disabled = false;
+      }
+    } } }, [proj, title, body, btn, err]);
+  }
+  function ideasColumn() {
+    var items = S.tasks.filter(function (t) { return isIdea(t) && !t.parent_task_id; });
+    var h = el("h3", {}, [el("span", { text: "Банк идей" }), el("span", { cls: "muted", text: items.length })]);
+    var col = el("div", { cls: "col ideas" }, [h, ideaForm()]);
+    if (!items.length) col.appendChild(el("div", { cls: "muted small", text: "Пока пусто." }));
+    items.forEach(function (t) { col.appendChild(ideaCard(t)); });
+    return col;
   }
   function renderTasks() {
     var n = ui.tasks; clear(n);
     n.appendChild(el("h2", { text: "Задачи" }));
     var board = el("div", { cls: "board" });
+    board.appendChild(ideasColumn());
     COLS.forEach(function (c) {
-      var items = S.tasks.filter(function (t) { return t.status === c[0] && !t.parent_task_id; });
+      var items = S.tasks.filter(function (t) { return t.status === c[0] && !t.parent_task_id && !isIdea(t); });
       var isDone = c[0] === "done";
       var h = el("h3", { on: isDone ? { click: function () { S.doneOpen = !S.doneOpen; renderTasks(); } } : {} }, [el("span", { text: (isDone ? (S.doneOpen ? "▾ " : "▸ ") : "") + c[1] }), el("span", { cls: "muted", text: items.length })]);
       var col = el("div", { cls: "col" + (isDone ? " collapsible" : "") }, [h]);
@@ -478,7 +579,8 @@
     }
     d.appendChild(el("div", { cls: "row" }, [el("button", { text: "✕ Закрыть", on: { click: closeDrawer } })]));
     d.appendChild(el("h2", { text: t.title }));
-    d.appendChild(el("div", { cls: "badges" }, [badge(pname(t.project_id)), badge(st(t.status)), badge(prio(t.priority)), badge((t.owner_type === "agent" ? "агент" : t.owner_type === "human" ? "человек" : "?") + ": " + who(t.owner)), t.week_label ? badge(t.week_label) : null, t.due_date ? badge("до " + t.due_date) : null, t.source ? badge("src: " + t.source) : null]));
+    d.appendChild(el("div", { cls: "badges" }, [badge(pname(t.project_id)), badge(st(t.status)), badge(prio(t.priority)), badge((t.owner_type === "agent" ? "агент" : t.owner_type === "human" ? "человек" : "?") + ": " + who(t.owner)), t.week_label ? badge(t.week_label) : null, t.due_date ? badge("до " + t.due_date) : null, isIdea(t) ? badge("идея") : (t.source ? badge("src: " + t.source) : null)]));
+    if (isIdea(t)) d.appendChild(el("div", { cls: "row" }, [el("button", { cls: "primary", type: "button", text: "Взять в работу", on: { click: function () { act(function () { return takeIdea(id); }); } } })]));
     d.appendChild(el("div", { cls: "row" }, [el("span", { text: "Статус:" }), status, el("button", { text: "Применить", on: { click: function () { if (status.value !== t.status) act(function () { return setStatus(status.value); }); } } })]));
     if (t.body) { d.appendChild(el("h3", { text: "Описание" })); d.appendChild(el("div", { cls: "pre", text: t.body })); }
     if (t.result) { d.appendChild(el("h3", { text: "Результат" })); d.appendChild(el("div", { cls: "pre", text: t.result })); }
