@@ -49,4 +49,12 @@ table.out tr:hover td{background:var(--panel)}
 td.num{white-space:nowrap;font-variant-numeric:tabular-nums}
 .warn{color:var(--warn)}.ok{color:var(--ok)}
 .sp{flex:1}
+.board.pipe .col{min-width:250px;width:250px}
+.pcard{cursor:default}.pcard:hover{border-color:var(--line)}
+.pcard .top{display:flex;justify-content:space-between;gap:6px;align-items:flex-start}
+.pcard>div{margin-top:3px;word-break:break-word}
+.chips{display:flex;gap:4px;margin-top:6px}
+.chip{font-style:normal;font-size:10px;font-weight:700;padding:1px 6px;border-radius:4px;border:1px solid var(--line);color:var(--muted)}
+.chip.sent{background:var(--ok);color:#06210f;border-color:var(--ok)}.chip.wait{background:var(--warn);color:#1a1200;border-color:var(--warn)}.chip.ok{border-color:var(--accent);color:var(--accent)}.chip.none{border-style:dashed}
+.legend{display:inline-flex;gap:4px;align-items:center;flex-wrap:wrap}
 @media(max-width:600px){.col{min-width:84vw;width:84vw}}

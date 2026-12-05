@@ -4,7 +4,7 @@
   var sb = window.supabase.createClient(C.SUPABASE_URL, C.SUPABASE_KEY, { db: { schema: "ops" } });
   var root = document.getElementById("root");
 
-  var S = { user: null, member: null, projects: [], tasks: [], jobs: [], pending: [], feedback: [], decisions: [], project: "", timer: null, openTask: null, doneOpen: false, updated: null, view: (location.hash === "#outreach" ? "outreach" : "tasks"), outreach: null, outreachErr: "" };
+  var S = { user: null, member: null, projects: [], tasks: [], jobs: [], pending: [], feedback: [], decisions: [], project: "", timer: null, openTask: null, doneOpen: false, updated: null, view: (location.hash === "#outreach" ? "outreach" : "tasks"), outreach: null, outreachErr: "", pipeline: null, pipelineErr: "", outView: (function () { try { return localStorage.getItem("ops.outView") === "table" ? "table" : "pipeline"; } catch (e) { return "pipeline"; } })() };
   var COLS = [["todo", "К выполнению"], ["in_progress", "В работе"], ["review", "На проверке"], ["waiting_sultan", "Ждёт Султана"], ["waiting_client", "Ждёт клиента"], ["backlog", "Бэклог"], ["done", "Готово"]];
   var STATUSES = ["backlog", "todo", "in_progress", "review", "waiting_sultan", "waiting_client", "done", "canceled"];
 
@@ -152,9 +152,12 @@
   }
   async function refreshOutreach() {
     ui.err.textContent = "";
-    var r = await sb.rpc("outreach_overview");
+    var rr = await Promise.all([sb.rpc("outreach_overview"), sb.rpc("outreach_pipeline")]);
+    var r = rr[0], q = rr[1];
     if (r.error) { S.outreach = null; S.outreachErr = (r.error.code === "42501") ? "Нет доступа к аутричу." : "Не удалось загрузить аутрич: " + errMsg(r.error); }
     else { S.outreach = r.data; S.outreachErr = ""; }
+    if (q.error) { S.pipeline = null; S.pipelineErr = (q.error.code === "42501") ? "Нет доступа к воронке." : "Не удалось загрузить воронку: " + errMsg(q.error); }
+    else { S.pipeline = q.data; S.pipelineErr = ""; }
     S.updated = new Date();
     ui.stamp.textContent = "Обновлено: " + S.updated.toLocaleTimeString("ru-RU");
     renderOutreach();
@@ -399,10 +402,58 @@
   function stat(label, value, sub) { return el("div", { cls: "stat" }, [el("div", { cls: "v", text: value }), el("div", { cls: "muted small", text: label }), sub ? el("div", { cls: "muted small", text: sub }) : null]); }
   function td(kids, cls) { return el("td", { cls: cls || "" }, kids); }
   function txt(t, cls) { return el("div", { cls: cls || "", text: t }); }
+
+  var PIPE_STAGES = [["sample_ready", "Сэмпл готов, ждёт отзыва"], ["email_draft", "Черновик письма"], ["email_sent", "Письмо отправлено"], ["replied", "Ответили"], ["call", "Созвон"], ["client", "Клиент"]];
+  var STAGE_ALIAS = { call_booked: "call", won: "client" };
+  var CHIP_RU = { sent: "отправлено", wait: "ждёт «да»", ok: "одобрено, не отправлено", none: "нет" };
+  function renderPipeline(n) {
+    if (S.pipelineErr) { n.appendChild(el("div", { cls: "err", text: S.pipelineErr })); return; }
+    if (!S.pipeline) { n.appendChild(el("div", { cls: "muted", text: "Загрузка…" })); return; }
+    var C = (S.pipeline.cards || []).map(function (c) { var k = STAGE_ALIAS[c.stage] || c.stage; return Object.assign({}, c, { stage: k }); });
+    var known = PIPE_STAGES.map(function (x) { return x[0]; });
+    var cols = PIPE_STAGES.slice();
+    var other = C.filter(function (c) { return known.indexOf(c.stage) < 0; });
+    if (other.length) cols.push(["__other", "Без этапа / другое"]);
+    n.appendChild(el("div", { cls: "row small muted" }, [
+      el("span", { text: "Брендов в воронке: " + C.length }),
+      el("span", { cls: "legend" }, [el("i", { cls: "chip sent", text: "E" }), el("span", { text: " отправлено " }), el("i", { cls: "chip wait", text: "E" }), el("span", { text: " ждёт «да» " }), el("i", { cls: "chip ok", text: "E" }), el("span", { text: " одобрено, не отправлено " }), el("i", { cls: "chip none", text: "E" }), el("span", { text: " нет" })])
+    ]));
+    var board = el("div", { cls: "board pipe" });
+    cols.forEach(function (st) {
+      var items = st[0] === "__other" ? other : C.filter(function (c) { return c.stage === st[0]; });
+      var col = el("div", { cls: "col" }, [el("h3", {}, [el("span", { text: st[1] }), el("span", { cls: "muted", text: items.length })])]);
+      if (!items.length) col.appendChild(el("div", { cls: "muted small", text: st[0] === "client" ? "первый клиент — цель январь" : "пока 0" }));
+      items.forEach(function (c) { col.appendChild(pipeCard(c, st[0] === "__other")); });
+      board.appendChild(col);
+    });
+    n.appendChild(board);
+    n.appendChild(el("div", { cls: "muted small", text: "Только просмотр: этапы меняют боты и Kai в базе Dream100 (pipeline, touches, planned_touches). Email-адреса не показываются." }));
+  }
+  function pipeCard(c, showStage) {
+    var ch = c.channels || {};
+    var chips = el("div", { cls: "chips" }, [["E", "email"], ["LI", "linkedin"], ["IG", "instagram"]].map(function (x) {
+      var stt = ch[x[1]] || "none"; var i = el("i", { cls: "chip " + stt, text: x[0] }); i.title = (CH_RU[x[1]] || x[1]) + ": " + (CHIP_RU[stt] || stt); return i;
+    }));
+    var kids = [
+      el("div", { cls: "top" }, [el("span", { cls: "t", text: c.name }), c.tier_label ? badge(c.tier_label) : null]),
+      c.domain ? el("div", { cls: "small" }, [link("https://" + c.domain, c.domain)]) : null,
+      txt(c.contact_name ? (c.contact_name + (c.contact_role ? " · " + c.contact_role : "")) : "контакт —", c.contact_name ? "small" : "small muted"),
+      showStage ? txt("этап: " + (STAGE_RU[c.stage] || c.stage || "—"), "small muted") : null,
+      txt("Последнее: " + (c.last_at ? dshort(c.last_at) + " · " + (CH_RU[c.last_channel] || c.last_channel || "") + " · " + (TOUCH_RU[c.last_status] || c.last_status || "") : "—"), "small"),
+      txt("Следующее: " + (c.next_for ? dshort(c.next_for) + " · " + (CH_RU[c.next_channel] || c.next_channel || "") + " · " + trunc(c.next_kind, 24) + (c.next_status ? " · " + (TOUCH_RU[c.next_status] || c.next_status) : "") : "—"), "small"),
+      c.overdue ? txt("просрочено планов: " + c.overdue, "small warn") : null,
+      c.replies ? txt("ответов: " + c.replies, "small ok") : null,
+      c.next_step ? txt("заметка: " + trunc(c.next_step, 60) + (c.next_date ? " (" + dshort(c.next_date) + ")" : ""), "small muted") : null,
+      chips,
+      c.sample_url ? el("div", { cls: "small" }, [link(c.sample_url, "сэмпл ↗")]) : txt("сэмпла на сайте нет", "small muted"),
+      c.sample_summary ? txt(trunc(c.sample_summary, 80), "small muted") : null
+    ];
+    return el("div", { cls: "card pcard" }, kids);
+  }
   function renderOutreach() {
     var n = ui.out; clear(n);
-    var crm = link("https://crm.thumbcrush.com", "Полная CRM ↗");
-    n.appendChild(el("div", { cls: "row" }, [el("h2", { text: "Аутрич Dream100" }), el("span", { cls: "sp" }), crm]));
+    var vBtn = function (k, label) { return el("button", { cls: S.outView === k ? "primary" : "", text: label, on: { click: function () { S.outView = k; try { localStorage.setItem("ops.outView", k); } catch (e) {} renderOutreach(); } } }); };
+    n.appendChild(el("div", { cls: "row" }, [el("h2", { text: "Аутрич Dream100" }), el("span", { cls: "sp" }), el("span", { cls: "tabs" }, [vBtn("pipeline", "Воронка"), vBtn("table", "Таблица")])]));
     if (S.outreachErr) { n.appendChild(el("div", { cls: "err", text: S.outreachErr })); return; }
     if (!S.outreach) { n.appendChild(el("div", { cls: "muted", text: "Загрузка…" })); return; }
     var s = S.outreach.summary || {}, B = S.outreach.brands || [];
@@ -415,6 +466,7 @@
       stat("запланировано на 7 дней", s.planned_7d, "последнее касание: " + dshort(s.last_touch_at)),
       stat("просроченных планов", s.overdue_open, "дата прошла, касание не закрыто")
     ]));
+    if (S.outView === "pipeline") { renderPipeline(n); return; }
     var pl = s.planned_list || [];
     n.appendChild(el("h3", { text: "Ближайшие касания (7 дней)" }));
     var l = el("div", { cls: "list" });
