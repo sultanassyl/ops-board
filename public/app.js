@@ -1,7 +1,12 @@
 (function () {
   "use strict";
   var C = window.BOARD_CONFIG;
-  var sb = window.supabase.createClient(C.SUPABASE_URL, C.SUPABASE_KEY, { db: { schema: "ops" } });
+  // remember whether a saved session existed before supabase-js may drop an unrefreshable one
+  var HAD_STORED = (function () { try { return Object.keys(localStorage).some(function (k) { return /^sb-.*-auth-token/.test(k); }); } catch (e) { return false; } })();
+  var sb = window.supabase.createClient(C.SUPABASE_URL, C.SUPABASE_KEY, {
+    db: { schema: "ops" },
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false }
+  });
   var root = document.getElementById("root");
 
   var S = { user: null, member: null, projects: [], tasks: [], jobs: [], pending: [], feedback: [], decisions: [], project: "", timer: null, openTask: null, doneOpen: false, updated: null, view: (location.hash === "#outreach" ? "outreach" : "tasks"), outreach: null, outreachErr: "", pipeline: null, pipelineErr: "", outView: (function () { try { return localStorage.getItem("ops.outView") === "table" ? "table" : "pipeline"; } catch (e) { return "pipeline"; } })() };
@@ -48,6 +53,61 @@
   function safeUrl(u) { try { var x = new URL(String(u)); return (x.protocol === "http:" || x.protocol === "https:") ? x.href : null; } catch (e) { return null; } }
   function errMsg(e) { return (e && e.message) ? e.message : String(e); }
 
+  // ---- session guard
+  var EXPIRED = "Сессия истекла, войдите снова";
+  var manualOut = false, expiring = false;
+  function isAuthErr(e) {
+    if (!e) return false;
+    var c = String(e.code || ""), m = String(e.message || e);
+    return c === "42501" || c === "PGRST301" || c === "PGRST302" || c === "PGRST303" || e.status === 401 ||
+      /permission denied for schema ops/i.test(m) || /jwt expired/i.test(m) || /invalid jwt/i.test(m) || /refresh token/i.test(m);
+  }
+  // valid = there is a session whose access token the server still accepts (refreshing it if needed)
+  async function hasValidSession() {
+    try {
+      var r = await sb.auth.getSession();
+      var s = r.data && r.data.session;
+      if (!s) return false;
+      if (s.expires_at && s.expires_at * 1000 < Date.now() + 30000) {
+        var rr = await sb.auth.refreshSession();
+        if (rr.error || !(rr.data && rr.data.session)) return false;
+      }
+      var u = await sb.auth.getUser();
+      return !u.error && !!(u.data && u.data.user);
+    } catch (e) { return false; }
+  }
+  async function expire() {
+    if (expiring) return; expiring = true;
+    stopTimer(); S.member = null; S.user = null; closeDrawerSafe();
+    try { await sb.auth.signOut({ scope: "local" }); } catch (e) {}
+    try { Object.keys(localStorage).forEach(function (k) { if (/^sb-.*-auth-token/.test(k)) localStorage.removeItem(k); }); } catch (e) {}
+    expiring = false;
+    showLogin(EXPIRED);
+  }
+  // returns true if the error was an auth/session problem and the login form is now shown
+  async function handleAuthErr(e) {
+    if (!isAuthErr(e)) return false;
+    if (await hasValidSession()) return false; // logged in, so it is a real "no access"
+    await expire(); return true;
+  }
+  function closeDrawerSafe() { try { if (ui.drawer) closeDrawer(); } catch (e) {} }
+  async function recheck() {
+    if (!S.member || expiring) return;
+    if (!(await hasValidSession())) return expire();
+    if (!S.openTask && S.updated && Date.now() - S.updated > 60000) refresh();
+  }
+  sb.auth.onAuthStateChange(function (event, session) {
+    // never await supabase calls inside this callback; defer instead
+    if (event === "SIGNED_OUT") {
+      if (manualOut || expiring) return;
+      if (S.member) setTimeout(function () { expire(); }, 0);
+    } else if (event === "TOKEN_REFRESHED" && session) {
+      S.user = session.user;
+    }
+  });
+  window.addEventListener("focus", function () { recheck(); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) recheck(); });
+
   // ---- login
   function showLogin(msg) {
     stopTimer(); clear(root);
@@ -70,10 +130,14 @@
   async function boot() {
     var r = await sb.auth.getSession();
     var session = r.data && r.data.session;
-    if (!session) return showLogin();
+    var stored = HAD_STORED; HAD_STORED = false;
+    if (!session) return stored ? expire() : showLogin();
+    if (!(await hasValidSession())) return expire();
+    session = (await sb.auth.getSession()).data.session;
+    if (!session) return expire();
     S.user = session.user;
     var m = await sb.from("members").select("*").limit(1);
-    if (m.error) { return showNoAccess("Ошибка: " + errMsg(m.error)); }
+    if (m.error) { if (await handleAuthErr(m.error)) return; return showNoAccess("Ошибка: " + errMsg(m.error)); }
     var row = m.data && m.data[0];
     if (!row || row.active === false) return showNoAccess("Нет доступа");
     S.member = row;
@@ -89,7 +153,12 @@
       el("button", { text: "Выйти", on: { click: signOut } })
     ]));
   }
-  async function signOut() { await sb.auth.signOut(); S.member = null; showLogin(); }
+  // scope "local": log out only this browser, never the user's other devices
+  async function signOut() {
+    manualOut = true; stopTimer(); S.member = null;
+    try { await sb.auth.signOut({ scope: "local" }); } catch (e) {}
+    manualOut = false; showLogin();
+  }
 
   // ---- shell
   var ui = {};
@@ -152,8 +221,11 @@
   }
   async function refreshOutreach() {
     ui.err.textContent = "";
+    if (!(await hasValidSession())) return expire();
     var rr = await Promise.all([sb.rpc("outreach_overview"), sb.rpc("outreach_pipeline")]);
     var r = rr[0], q = rr[1];
+    if (r.error && await handleAuthErr(r.error)) return;
+    if (q.error && await handleAuthErr(q.error)) return;
     if (r.error) { S.outreach = null; S.outreachErr = (r.error.code === "42501") ? "Нет доступа к аутричу." : "Не удалось загрузить аутрич: " + errMsg(r.error); }
     else { S.outreach = r.data; S.outreachErr = ""; }
     if (q.error) { S.pipeline = null; S.pipelineErr = (q.error.code === "42501") ? "Нет доступа к воронке." : "Не удалось загрузить воронку: " + errMsg(q.error); }
@@ -165,6 +237,7 @@
   async function refresh() {
     if (S.view === "outreach") return refreshOutreach();
     ui.err.textContent = "";
+    if (!(await hasValidSession())) return expire();
     try {
       var pj = S.project;
       var qp = sb.from("projects").select("id,slug,name,client,status,notes").order("name");
@@ -182,7 +255,8 @@
       S.updated = new Date();
       render();
     } catch (e) {
-      ui.err.textContent = "Не удалось загрузить данные: " + errMsg(e);
+      if (await handleAuthErr(e)) return;
+      ui.err.textContent = (e && e.code === "42501") ? "Нет доступа к этим данным." : "Не удалось загрузить данные: " + errMsg(e);
     }
   }
   function startTimer() {
@@ -190,7 +264,6 @@
     S.timer = setInterval(function () { if (!document.hidden && S.member && !S.openTask) refresh(); }, 60000);
   }
   function stopTimer() { if (S.timer) clearInterval(S.timer); S.timer = null; }
-  document.addEventListener("visibilitychange", function () { if (!document.hidden && S.member && !S.openTask && S.updated && Date.now() - S.updated > 60000) refresh(); });
 
   // ---- render
   function render() {
@@ -321,7 +394,7 @@
       ]);
       if (r[0].error) throw r[0].error; if (r[1].error) throw r[1].error;
       fb = r[0].data || []; dec = r[1].data || [];
-    } catch (e) { msg = "Ошибка загрузки: " + errMsg(e); }
+    } catch (e) { if (await handleAuthErr(e)) return; msg = "Ошибка загрузки: " + errMsg(e); }
     if (S.openTask !== id) return;
     clear(d);
     var status = el("select");
@@ -331,7 +404,7 @@
     async function act(fn) {
       out.textContent = "";
       try { await fn(); await refresh(); if (S.openTask === id) openDrawer(id); }
-      catch (e) { out.textContent = "Ошибка: " + errMsg(e); }
+      catch (e) { if (await handleAuthErr(e)) return; out.textContent = "Ошибка: " + errMsg(e); }
     }
     async function setStatus(s) {
       var r = await sb.from("tasks").update({ status: s }).eq("id", id).select("id");
@@ -501,5 +574,5 @@
     n.appendChild(el("div", { cls: "muted small", text: "Данные берутся напрямую из базы Dream100 (touches, planned_touches, pipeline, contacts, brands, mass_replies), без копий. Email-адреса не показываются." }));
   }
 
-  boot().catch(function (e) { showLogin("Ошибка: " + errMsg(e)); });
+  boot().catch(async function (e) { if (await handleAuthErr(e)) return; showLogin("Ошибка: " + errMsg(e)); });
 })();
