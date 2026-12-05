@@ -18,6 +18,11 @@ h2{font-size:16px;margin:0 0 10px}
 .board{display:flex;gap:10px;overflow-x:auto;padding-bottom:8px;align-items:flex-start}
 .col{min-width:230px;width:230px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px;flex:none}
 .col h3{margin:0 0 8px;font-size:13px;display:flex;justify-content:space-between;cursor:default}
+.col.ideas{border-top:3px solid var(--accent)}
+.idea-add{display:flex;flex-direction:column;gap:6px;margin:0 0 8px}
+.idea-add input,.idea-add textarea,.idea-add select,.idea-add button{width:100%}
+.idea-add textarea{min-height:52px}
+.card button.take{width:100%;margin-top:8px}
 .col.collapsible h3{cursor:pointer}
 .card{background:var(--panel2);border:1px solid var(--line);border-radius:6px;padding:8px;margin-bottom:8px;cursor:pointer}
 .card:hover{border-color:var(--accent)}
